@@ -1,0 +1,16 @@
+{
+  "id": "scout",
+  "name": "scout",
+  "kind": "bot",
+  "runsOn": "oracle",
+  "repo": "Brandonshev/scout",
+  "emits": [
+    "heartbeat@1"
+  ],
+  "listens": [],
+  "settings": {
+    "type": "object",
+    "properties": {}
+  },
+  "risk": {}
+}
