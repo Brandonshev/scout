@@ -17,9 +17,10 @@ import asyncio
 import logging
 import re
 import sqlite3
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import datetime, time
+from datetime import UTC, datetime, time
 from enum import IntEnum
 
 import httpx
@@ -109,17 +110,22 @@ class NtfyBackend(NotifyBackend):
 
     Sent as JSON so emoji work in the title. The first line (Scout's version and DEMO/LIVE)
     becomes the notification title. The topic is a secret: anyone who knows it can read the alerts.
+    With a Patchbay token it goes through the hub as alert.raised@1 (its switches can mute it), and straight
+    to ntfy if the hub can't be reached, times out or refuses it.
     """
 
     name = "ntfy"
 
     def __init__(self, server: str, topic: str, token: str | None = None, timeout: float = 15.0,
-                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None, patchbay_url: str | None = None,
+                 patchbay_token: str | None = None) -> None:
         self.server = server.rstrip("/")
         self.topic = topic
         self.token = token
         self.timeout = timeout
         self.transport = transport
+        self.patchbay_url = (patchbay_url or "").rstrip("/")
+        self.patchbay_token = patchbay_token
 
     async def send(self, text: str, priority: Priority = Priority.NORMAL) -> None:
         title, _, body = text.partition("\n")
@@ -130,11 +136,33 @@ class NtfyBackend(NotifyBackend):
             headers["Authorization"] = f"Bearer {self.token}"
         try:
             async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as http:
+                if self.patchbay_url and self.patchbay_token and await self._via_patchbay(http, payload):
+                    return
                 response = await http.post(f"{self.server}/", json=payload, headers=headers)
         except httpx.HTTPError as exc:
             raise NotifyError(f"couldn't reach {self.server}: {exc}") from None
         if response.status_code >= 300:
             raise NotifyError(f"ntfy refused the message ({response.status_code}): {response.text.strip()[:200]}")
+
+    async def _via_patchbay(self, http: httpx.AsyncClient, payload: dict) -> bool:
+        """Send as alert.raised@1 through the hub. False (send it straight to ntfy) if the hub didn't take it."""
+        p = payload["priority"]
+        alert = {"level": "critical" if p >= 5 else "warn" if p == 4 else "info", "title": payload["title"],
+                 "body": payload["message"], "channel": self.topic, "priority": p,
+                 "tags": []}  # no tags today, and [] stops the hub adding a level emoji
+        envelope = {"id": str(uuid.uuid4()), "origin": "scout", "type": "alert.raised", "version": 1,
+                    "ts": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                    "trace": ["scout"], "payload": alert}
+        headers = {"User-Agent": f"Scout/{APP_VERSION}", "Authorization": f"Bearer {self.patchbay_token}"}
+        try:
+            response = await http.post(f"{self.patchbay_url}/hooks/events", json=envelope, headers=headers, timeout=10)
+        except httpx.HTTPError as exc:
+            log.warning("Patchbay not reachable (%s), sending straight to ntfy", exc)
+            return False
+        if not response.is_success:
+            log.warning("Patchbay refused the alert (%s), sending straight to ntfy", response.status_code)
+            return False
+        return True
 
 
 def backends_from_settings(settings: Settings, runner: Runner | None = None,
@@ -146,7 +174,9 @@ def backends_from_settings(settings: Settings, runner: Runner | None = None,
     backends: list[NotifyBackend] = []
     if (n.ntfy_enabled or include_disabled) and n.ntfy_topic is not None:
         backends.append(NtfyBackend(n.ntfy_server, n.ntfy_topic.get_secret_value(),
-                                    n.ntfy_token.get_secret_value() if n.ntfy_token else None, transport=transport))
+                                    n.ntfy_token.get_secret_value() if n.ntfy_token else None, transport=transport,
+                                    patchbay_url=n.patchbay_url,
+                                    patchbay_token=n.patchbay_token.get_secret_value() if n.patchbay_token else None))
     if (n.imessage_enabled or include_disabled) and n.imessage_recipient is not None:
         backends.append(IMessageBackend(n.imessage_recipient.get_secret_value(), runner=runner))
     return backends

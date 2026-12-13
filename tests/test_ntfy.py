@@ -75,6 +75,65 @@ async def test_refusals_and_network_errors_raise():
         await NtfyBackend("https://ntfy.sh", TOPIC, transport=httpx.MockTransport(down)).send("t\nm")
 
 
+# ------------------------------------------------------------ through the Patchbay hub
+
+
+def hub_backend(fake, **kw):
+    return NtfyBackend("https://push.example", "scout", token="tk_ping", transport=fake.transport(),
+                       patchbay_url="http://hub.example/", patchbay_token="pb_secret", **kw)
+
+
+async def test_goes_through_patchbay_looking_the_same():
+    fake = FakeNtfy(202, '{"ok":true}')
+    await hub_backend(fake).send("Scout v0.16.0 · DEMO\n🛑 KILL SWITCH: test", Priority.CRITICAL)
+    [request] = fake.requests
+    assert str(request.url) == "http://hub.example/hooks/events"
+    assert request.headers["authorization"] == "Bearer pb_secret"
+    assert request.headers["user-agent"].startswith("Scout/")
+    envelope = fake.payloads()[0]
+    assert {k: envelope[k] for k in ("origin", "type", "version", "trace")} == {
+        "origin": "scout", "type": "alert.raised", "version": 1, "trace": ["scout"]}
+    assert envelope["ts"].endswith("Z") and len(envelope["id"]) == 36
+    assert envelope["payload"] == {"level": "critical", "title": "Scout v0.16.0 · DEMO", "body": "🛑 KILL SWITCH: test",
+                                   "channel": "scout", "priority": 5, "tags": []}
+
+
+@pytest.mark.parametrize("hub", [FakeNtfy(500, "boom").handle, None])
+async def test_hub_down_or_refusing_falls_back_to_ntfy(hub):
+    sent: list[httpx.Request] = []
+
+    def handle(request):
+        if request.url.path == "/hooks/events":
+            if hub is None:
+                raise httpx.ConnectTimeout("timed out")
+            return hub(request)
+        sent.append(request)
+        return httpx.Response(200)
+
+    backend = NtfyBackend("https://push.example", "scout", token="tk_ping", transport=httpx.MockTransport(handle),
+                          patchbay_url="http://hub.example", patchbay_token="pb_secret")
+    await backend.send("t\nm", Priority.BATCH)
+    [request] = sent
+    assert str(request.url) == "https://push.example/" and request.headers["authorization"] == "Bearer tk_ping"
+    assert json.loads(request.content) == {"topic": "scout", "title": "t", "message": "m", "priority": 2}
+
+
+async def test_no_patchbay_token_sends_straight_to_ntfy():
+    fake = FakeNtfy()
+    await NtfyBackend("https://push.example", "scout", transport=fake.transport(),
+                      patchbay_url="http://hub.example").send("t\nm")
+    assert [str(r.url) for r in fake.requests] == ["https://push.example/"]
+
+
+def test_patchbay_settings_come_from_env(write_config, tmp_path):
+    settings = load_settings(write_config("notify:\n  ntfy_enabled: true\n"),
+                             env(tmp_path, f'SCOUT_NOTIFY__NTFY_TOPIC="{TOPIC}"\nSCOUT_NOTIFY__PATCHBAY_TOKEN="pb_x"\n'))
+    assert settings.notify.patchbay_url == "https://patchbay.postline.dpdns.org"
+    assert "pb_x" not in repr(settings)
+    [backend] = backends_from_settings(settings)
+    assert (backend.patchbay_url, backend.patchbay_token) == ("https://patchbay.postline.dpdns.org", "pb_x")
+
+
 async def test_kill_switch_arrives_as_urgent_through_the_queue(settings, tmp_path):
     fake = FakeNtfy()
     with closing(open_db(tmp_path / "scout.db")) as conn:
