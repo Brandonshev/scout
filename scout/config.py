@@ -449,6 +449,10 @@ class NotifySettings(Section):
     ntfy_server: str = "https://ntfy.sh"
     ntfy_topic: SecretStr | None = None
     ntfy_token: SecretStr | None = None
+    # Patchbay hub: with a token (SCOUT_NOTIFY__PATCHBAY_TOKEN in .env) ntfy alerts go through the hub, so its
+    # switches can mute them, and straight to ntfy if the hub can't be reached.
+    patchbay_url: str = "https://patchbay.postline.dpdns.org"
+    patchbay_token: SecretStr | None = None
     # Every account sends an update at each of these times (Sydney).
     update_times: list[time] = Field(default_factory=lambda: [time(8, 0), time(20, 0)], min_length=1)
     quiet_hours_start: time = time(23, 0)

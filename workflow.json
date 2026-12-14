@@ -5,7 +5,8 @@
   "runsOn": "oracle",
   "repo": "Brandonshev/scout",
   "emits": [
-    "heartbeat@1"
+    "heartbeat@1",
+    "alert.raised@1"
   ],
   "listens": [],
   "settings": {

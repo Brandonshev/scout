@@ -158,6 +158,11 @@ personal Messages are untouched. `uv run scout ntfy-setup` makes a long random t
 `.env`; anyone who knows it can read your alerts) and prints what to tap on your iPhone. The kill
 switch arrives as an urgent notification; bundled minor updates arrive silently.
 
+**Through Patchbay (v0.17.0):** put `SCOUT_NOTIFY__PATCHBAY_TOKEN` in `.env` and ntfy alerts go through the
+Patchbay hub (`notify.patchbay_url`, default `https://patchbay.postline.dpdns.org`) as `alert.raised@1`, so
+its switches can mute them. They look the same on the phone. If the hub is down, slow (10 s) or refuses one,
+it goes straight to ntfy as before.
+
 ## iMessage updates (v0.8.0)
 
 One-way messages from this Mac's Messages app to your iPhone. Every message starts with
